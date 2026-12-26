@@ -574,6 +574,61 @@ input {
   margin-bottom: 15px;
 }
 
+.wicket-notification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.wicket-notification-actions .fine-print {
+  margin: 0;
+}
+
+.offline-banner,
+.offline-stale-banner {
+  border: 1px solid #e8c46c;
+  border-radius: 11px;
+  background: #fff8e6;
+  color: #563d08;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.offline-banner {
+  padding: 11px max(16px, calc((100% - 1160px) / 2));
+  text-align: center;
+}
+
+.offline-stale-banner {
+  margin: 13px 0 0;
+  padding: 11px 14px;
+}
+
+.innings-summary-list {
+  display: grid;
+  gap: 16px;
+}
+
+.innings-summary-entry {
+  min-width: 0;
+}
+
+.innings-summary-entry h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.innings-summary-highlights {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding-left: 23px;
+  color: #46564d;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 .count-pill {
   display: inline-flex;
   min-height: 26px;
@@ -907,8 +962,29 @@ input {
   margin-top: auto;
 }
 
-.ask-form {
+.ask-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
   margin-top: 4px;
+}
+
+.ask-controls .ask-form {
+  min-width: 0;
+  margin-top: 0;
+}
+
+.ask-voice-button {
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.voice-status {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .answer-box {
@@ -1072,6 +1148,14 @@ input {
 
   .nav-signup {
     padding: 9px 10px;
+  }
+
+  .ask-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ask-voice-button {
+    width: 100%;
   }
 
   .home-shell,

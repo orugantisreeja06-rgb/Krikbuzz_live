@@ -7,6 +7,8 @@ from random import Random
 from app.models.ball import Ball
 from app.models.match import Match
 
+WICKETS_TO_COMPLETE_INNINGS = 10
+
 
 @dataclass(frozen=True)
 class MatchState:
@@ -28,6 +30,10 @@ class MatchState:
             ball_number=legal_balls % 6 + 1,
             legal_balls=legal_balls,
         )
+
+
+def innings_is_complete(balls: Iterable[Ball]) -> bool:
+    return sum(ball.wickets for ball in balls) >= WICKETS_TO_COMPLETE_INNINGS
 
 
 def make_demo_delivery(sequence: int, state: MatchState, rng: Random) -> Ball:

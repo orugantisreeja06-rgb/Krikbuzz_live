@@ -22,6 +22,7 @@ class BallSimulator:
         interval_seconds: float = 2.5,
         rng: Random | None = None,
         on_ball: Callable[[BallResponse], Awaitable[None]] | None = None,
+        before_delivery: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         if interval_seconds <= 0 or interval_seconds > 3:
             raise ValueError("The demo delivery interval must be in (0, 3] seconds.")
@@ -29,6 +30,7 @@ class BallSimulator:
         self._interval_seconds = interval_seconds
         self._rng = rng or Random()
         self._on_ball = on_ball
+        self._before_delivery = before_delivery
         self._stop_requested = False
         self._task: asyncio.Task[None] | None = None
 
@@ -61,6 +63,12 @@ class BallSimulator:
     async def run(self) -> None:
         next_delivery = monotonic()
         while not self._stop_requested:
+            if (
+                self._before_delivery is not None
+                and not await self._before_delivery()
+            ):
+                self.stop()
+                break
             try:
                 ball = await asyncio.to_thread(self.simulate_once)
             except SQLAlchemyError:

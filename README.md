@@ -14,17 +14,27 @@ sequence-ordered ball events to browser clients.
 - One prediction per fan per innings/over, locked when that over begins, with
   persisted leaderboard scoring.
 - Match chat with a rolling limit of five posts per user per ten seconds.
-- Gemini chat moderation (fails closed if not configured or unavailable).
-- Asynchronous Gemini ball commentary with a factual delivery-only fallback.
+- Groq chat moderation (fails closed if not configured or unavailable).
+- Deterministic delivery-fact commentary by default; optional, rate-limited
+  Groq commentary with a factual fallback.
 - Ask the Match answers a limited set of questions from stored match data and
   explicitly reports unavailable information.
+- Installable PWA with cached app shell/static assets and a read-only offline
+  demo scorecard. Private/authenticated APIs and interactive features are not
+  cached or available offline.
+- Opt-in browser wicket notifications on the match page. Permission is requested
+  only after the user enables alerts; historical deliveries are not notified
+  and replayed wicket sequences are deduplicated. The stored match does not
+  identify which team is batting, so alerts do not infer a dismissed team.
 - Responsive home, match, auth, and admin screens with loading/error/empty
   states.
 
 ## Stack and layout
 
 - `frontend/` — Next.js 16, React, TypeScript, Tailwind CSS, Vitest.
-- `backend/` — FastAPI, SQLAlchemy, Alembic, PostgreSQL, JWT, Gemini.
+- `backend/` — FastAPI, SQLAlchemy, Alembic, PostgreSQL, JWT, Groq, optional
+  Redis for multi-instance ball/chat fan-out, shared Groq quota admission,
+  simulator leadership, and summary coordination.
 - `docs/API.md` — HTTP and WebSocket request/response details.
 - `docs/DATABASE.md` — database schema and migration instructions.
 - `ARCHITECTURE.md` — modules, runtime behavior, and scaling constraints.
@@ -34,10 +44,15 @@ sequence-ordered ball events to browser clients.
 - Python 3.12.
 - Node.js 24.15 or newer for the installed Vitest/jsdom test toolchain.
 - PostgreSQL 15 or newer.
-- Gemini API key for chat moderation and model-generated commentary. Chat
-  posting intentionally returns `503` when moderation cannot run. Commentary
-  falls back to a delivery-only factual line. Ask the Match does not require an
-  API key and does not invent unsupported match facts.
+- Redis 7+ when running multiple backend instances. Redis is optional for local
+  single-process development.
+- HTTPS for production PWA installation and service-worker support (localhost
+  is allowed for local development).
+- Groq API key for mandatory chat moderation. Chat posting intentionally
+  returns `503` when moderation cannot run. Commentary is deterministic by
+  default; optional model commentary is disabled unless explicitly enabled.
+  Ask the Match does not require an API key and does not invent unsupported
+  match facts.
 
 ## Local setup
 
@@ -93,9 +108,18 @@ Backend settings are read from `backend/.env` (or the process environment):
 | `JWT_SECRET` | Stable random secret, at least 32 bytes in production. |
 | `JWT_ALGORITHM` | `HS256`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT expiry. |
-| `GEMINI_API_KEY` | Server-only key for moderation and commentary. |
-| `GEMINI_MODEL` | Gemini model name. |
+| `GROQ_API_KEY` | Server-only key for mandatory chat moderation and optional commentary. |
+| `GROQ_MODEL` | Groq model name (defaults to `openai/gpt-oss-20b`). |
+| `GROQ_REQUESTS_PER_MINUTE` / `GROQ_REQUESTS_PER_DAY` | App-level limits; defaults to the free-tier `10` RPM / `100` RPD. Shared across instances through Redis when configured; otherwise process-local. |
+| `GROQ_CHAT_RESERVED_REQUESTS_PER_MINUTE` / `GROQ_CHAT_RESERVED_REQUESTS_PER_DAY` | Quota reserved for chat moderation; defaults to `8` RPM / `80` RPD. |
+| `GROQ_COMMENTARY_ENABLED` | Opt in to model-generated commentary; defaults to `false`. |
+| `GROQ_COMMENTARY_INTERVAL_SECONDS` | Minimum interval between optional commentary requests; defaults to `15`. |
 | `CORS_ORIGINS` | Comma-separated exact browser origins. |
+| `REDIS_URL` | Optional Redis URL. Required for multiple instances; enables shared Groq limits, ball/chat Pub/Sub, simulator leadership, and summary leases. Blank uses single-process fallbacks. |
+| `REDIS_BALL_CHANNEL` / `REDIS_CHAT_CHANNEL` | Pub/Sub channel names for persisted live ball and chat events. |
+| `REDIS_SIMULATOR_LEASE_KEY`, `REDIS_SIMULATOR_LEASE_TTL_SECONDS`, `REDIS_SIMULATOR_RENEW_INTERVAL_SECONDS` | Redis simulator leader lease and renewal settings. |
+| `REDIS_INNINGS_SUMMARY_LEASE_KEY` / `REDIS_INNINGS_SUMMARY_LEASE_TTL_SECONDS` | Per-innings distributed summary-generation lease settings. |
+| `REDIS_RECONCILE_INTERVAL_SECONDS` / `REDIS_RECONNECT_INTERVAL_SECONDS` | Ball reconciliation and Redis reconnect intervals. |
 
 Frontend settings are public build-time configuration only:
 
@@ -104,7 +128,7 @@ Frontend settings are public build-time configuration only:
 | `NEXT_PUBLIC_API_URL` | HTTPS API origin. |
 | `NEXT_PUBLIC_WS_URL` | WSS WebSocket origin. |
 
-Never put Gemini credentials, database credentials, or JWT secrets in
+Never put Groq credentials, database credentials, or JWT secrets in
 `NEXT_PUBLIC_*` variables or frontend source.
 
 ## API and behavior
@@ -138,9 +162,24 @@ npx tsc --noEmit
 npm run build
 ```
 
+The frontend tests also cover PWA installation metadata, offline shell and demo
+scorecard caching, stale-score display, reconnect refresh, exclusion of
+authenticated/private API responses from the cache, and wicket-notification
+permission and replay behavior.
+
 The backend suite covers authentication, roles, scoring, simulation, predictions,
 chat moderation/rate limiting, grounded Ask, WebSocket replay/order, and
-50-client fan-out.
+50-client fan-out. Redis unit tests run without a Redis service. Opt-in real
+Redis integration tests cover ball and chat fan-out, shared Groq quota,
+summary leases, and simulator leadership; they require a disposable service:
+
+```powershell
+docker run --rm -d --name krikbuzz-redis-test -p 6379:6379 redis:7.4-alpine
+cd D:\krikbuzz-live\backend
+$env:REDIS_TEST_URL = "redis://127.0.0.1:6379/15"
+.\.venv\Scripts\python.exe -m pytest tests\test_redis_integration.py
+docker stop krikbuzz-redis-test
+```
 
 ## Deployment
 
@@ -154,14 +193,31 @@ chat moderation/rate limiting, grounded Ask, WebSocket replay/order, and
    JWT_SECRET=<stable-random-secret-at-least-32-bytes>
    JWT_ALGORITHM=HS256
    ACCESS_TOKEN_EXPIRE_MINUTES=60
-   GEMINI_API_KEY=<server-only-gemini-key>
-   GEMINI_MODEL=gemini-2.5-flash
+   GROQ_API_KEY=<server-only-groq-key>
+   GROQ_MODEL=openai/gpt-oss-20b
+   GROQ_REQUESTS_PER_MINUTE=10
+   GROQ_REQUESTS_PER_DAY=100
+   GROQ_CHAT_RESERVED_REQUESTS_PER_MINUTE=8
+   GROQ_CHAT_RESERVED_REQUESTS_PER_DAY=80
+   GROQ_COMMENTARY_ENABLED=false
+   GROQ_COMMENTARY_INTERVAL_SECONDS=15
+   # Optional for one backend process; required for multiple instances.
+   # REDIS_URL=rediss://:<encoded-password>@<redis-host>:6380/0
+   REDIS_BALL_CHANNEL=krikbuzz:ball-events
+   REDIS_CHAT_CHANNEL=krikbuzz:chat-events
+   REDIS_SIMULATOR_LEASE_KEY=krikbuzz:demo-simulator:leader
+   REDIS_SIMULATOR_LEASE_TTL_SECONDS=30
+   REDIS_SIMULATOR_RENEW_INTERVAL_SECONDS=5
+   REDIS_INNINGS_SUMMARY_LEASE_KEY=krikbuzz:innings-summary:lease
+   REDIS_INNINGS_SUMMARY_LEASE_TTL_SECONDS=300
+   REDIS_RECONCILE_INTERVAL_SECONDS=1
+   REDIS_RECONNECT_INTERVAL_SECONDS=1
    CORS_ORIGINS=https://<frontend-host>
    ```
 
    Use a secret manager instead of a file where the deployment platform
    supports one. Do not commit this file. Production startup rejects the sample
-   database URL, missing Gemini/JWT secrets, and non-HTTPS or wildcard CORS
+   database URL, missing Groq/JWT secrets, and non-HTTPS or wildcard CORS
    origins.
 3. Build and migrate the backend image from `backend/`:
 
@@ -171,16 +227,21 @@ chat moderation/rate limiting, grounded Ask, WebSocket replay/order, and
    docker run --rm --env-file .env.production krikbuzz-live-api:release python -m alembic upgrade head
    ```
 
-4. Run one backend container:
+4. For a single-instance deployment, run one backend container:
 
    ```powershell
    docker run -d --name krikbuzz-live-api --restart unless-stopped -p 8000:8000 --env-file .env.production krikbuzz-live-api:release
    ```
 
-   Terminate TLS at the ingress or reverse proxy and forward HTTP and WebSocket
-   traffic to port `8000`. The proxy must permit WebSocket `Upgrade` and
-   `Connection` headers on `/ws` and use a read timeout long enough for a
-   persistent connection.
+   For multiple backend instances, configure the same secure `REDIS_URL` and
+   PostgreSQL database on every instance before starting them. Redis elects one
+   simulator leader, distributes persisted ball and chat events to each
+   instance's local WebSocket clients, coordinates innings summaries, and
+   shares Groq quota admission. Keep Redis and database access restricted to
+   the application network. Terminate TLS at the ingress or reverse proxy and
+   forward HTTP and WebSocket traffic to port `8000`. The proxy must permit
+   WebSocket `Upgrade` and `Connection` headers on `/ws` and use a read timeout
+   long enough for a persistent connection.
 5. Build and start the frontend from `frontend/`. Set the public origins before
    building; they are compiled into the client bundle and are not secrets:
 
@@ -196,24 +257,33 @@ chat moderation/rate limiting, grounded Ask, WebSocket replay/order, and
    Host the frontend at the exact origin listed in backend `CORS_ORIGINS`.
    The production build rejects missing, non-HTTPS/WSS, wildcard, or
    non-origin API/WebSocket URLs.
+   Serve the frontend over HTTPS so mobile browsers can install the PWA and
+   run its service worker.
 6. Verify `https://<api-host>/api/health`, the required API operations, and
    `wss://<api-host>/ws?matchId=demo&since=0` through the public endpoints.
    Provision any administrator role through a controlled operator process;
    public signup cannot create admins.
 
-Run a **single backend process** in the current deployment topology: the
-simulator and in-memory WebSocket manager are process-local. Redis pub/sub and
-cross-instance simulator coordination are not configured, so multiple workers
-or replicas would not provide consistent fan-out and could accelerate the demo
-delivery rate.
+When `REDIS_URL` is blank, run exactly one backend process/replica: simulator,
+chat fan-out, Groq quota admission, and WebSocket state use process-local
+fallbacks. With Redis configured, each backend instance reconciles Pub/Sub
+notifications against persisted ball rows, so missed ball notifications are
+recovered from PostgreSQL in sequence. Chat messages are persisted before
+Redis publication; each receiving instance suppresses duplicate message IDs.
 
 ## Current deployment constraints
 
-- No live PostgreSQL server or Gemini key is bundled. Local PostgreSQL migration
-  and real Gemini network calls must be verified in the target environment.
+- No live PostgreSQL server or Groq key is bundled. Local PostgreSQL migration
+  and real Groq network calls must be verified in the target environment.
 - Chat intentionally fails closed with `503` without a working moderation
   provider.
 - Ask the Match answers only supported database-backed facts; it returns an
   explicit unavailable response for unsupported or absent data.
-- Redis scaling, PWA/offline support, push notifications, and voice interaction
-  are optional follow-on work, not enabled in this release.
+- Real multi-instance Redis behavior is verified only when the opt-in
+  integration suite is run against a Redis service. Chat fan-out uses Pub/Sub
+  without durable replay; clients may miss messages published while Redis is
+  unavailable, although accepted messages remain persisted. Browser wicket alerts use
+  the active match connection and do not provide notifications while the app
+  is closed. Offline support is read-only and limited to the cached demo
+  scorecard; it does not provide live updates, chat, predictions, or AI while
+  disconnected.

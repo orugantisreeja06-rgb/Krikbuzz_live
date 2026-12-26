@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiFetch, apiPaths, jsonRequest } from "@/lib/api";
+import { apiFetch, apiFetchPublic, apiPaths, jsonRequest } from "@/lib/api";
 
 describe("frontend API client", () => {
   beforeEach(() => {
@@ -56,6 +56,32 @@ describe("frontend API client", () => {
       message: "Message was blocked.",
       status: 422,
     });
+  });
+
+  it("uses anonymous requests and reports stale metadata for public score data", async () => {
+    localStorage.setItem("krikbuzz_token", "must-not-be-sent");
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Krikbuzz-Offline": "true",
+          "X-Krikbuzz-Cached-At": "2026-12-26T10:00:00.000Z",
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await apiFetchPublic<unknown[]>(apiPaths.matches);
+
+    expect(result).toEqual({
+      data: [],
+      staleAt: "2026-12-26T10:00:00.000Z",
+    });
+    const requestInit = fetchMock.mock.calls[0][1] as RequestInit;
+    const headers = requestInit.headers as Headers;
+    expect(requestInit.credentials).toBe("omit");
+    expect(headers.has("Authorization")).toBe(false);
   });
 
   it("encodes match IDs and includes the reconnect sequence", () => {

@@ -2,11 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.core.dependencies import DbSession
+from app.core.dependencies import DbSession, get_current_user
 from app.schemas.ball import BallResponse
+from app.schemas.innings_summary import InningsSummaryResponse
 from app.schemas.match import MatchResponse
+from app.services.innings_summary_service import list_innings_summaries
 from app.services.match_service import get_match_balls, list_matches
 
 router = APIRouter(prefix="/api/matches", tags=["matches"])
@@ -30,3 +32,21 @@ def get_balls(
             detail="Match not found.",
         )
     return balls
+
+
+@router.get(
+    "/{match_id}/innings-summaries",
+    response_model=list[InningsSummaryResponse],
+    dependencies=[Depends(get_current_user)],
+)
+def get_innings_summaries(
+    match_id: str,
+    db: DbSession,
+) -> list[InningsSummaryResponse]:
+    summaries = list_innings_summaries(db, match_id)
+    if summaries is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Match not found.",
+        )
+    return summaries

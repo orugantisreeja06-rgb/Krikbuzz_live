@@ -7,6 +7,7 @@ import type { Ball, ChatMessage, CommentaryEvent, MatchSocketEvent } from "@/lib
 export type UseWebSocketArgs = {
   matchId: string;
   since?: number;
+  enabled?: boolean;
   onEvent: (event: MatchSocketEvent) => void;
 };
 
@@ -73,6 +74,7 @@ function isCommentary(value: unknown): value is CommentaryEvent {
 export function useWebSocket({
   matchId,
   since = 0,
+  enabled = true,
   onEvent,
 }: UseWebSocketArgs): ConnectionStatus {
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
@@ -88,6 +90,9 @@ export function useWebSocket({
   }, [since]);
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     let disposed = false;
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
@@ -152,7 +157,7 @@ export function useWebSocket({
       }
       socket?.close();
     };
-  }, [matchId]);
+  }, [enabled, matchId]);
 
   return status;
 }

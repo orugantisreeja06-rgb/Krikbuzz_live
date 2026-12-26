@@ -29,6 +29,7 @@ export function MatchDashboard() {
 
   useEffect(() => {
     let active = true;
+    const refreshOnReconnect = () => void loadMatches();
     apiFetch<Match[]>(apiPaths.matches)
       .then((result) => {
         if (active) {
@@ -49,10 +50,12 @@ export function MatchDashboard() {
           setLoading(false);
         }
       });
+    window.addEventListener("online", refreshOnReconnect);
     return () => {
       active = false;
+      window.removeEventListener("online", refreshOnReconnect);
     };
-  }, []);
+  }, [loadMatches]);
 
   return (
     <section className="home-match-section" aria-labelledby="matches-heading">

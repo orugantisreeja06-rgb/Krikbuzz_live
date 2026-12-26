@@ -25,11 +25,25 @@ async def start_simulation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Match not found.",
         )
-    simulator = request.app.state.demo_simulator
-    if simulator is None or match_id != DEMO_MATCH_ID:
+    if match_id != DEMO_MATCH_ID:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="The demo simulator is unavailable.",
         )
-    simulator.start()
+
+    coordinator = getattr(request.app.state, "simulation_controller", None)
+    if coordinator is not None:
+        if not await coordinator.ensure_running():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The demo simulator is unavailable.",
+            )
+    else:
+        simulator = request.app.state.demo_simulator
+        if simulator is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The demo simulator is unavailable.",
+            )
+        simulator.start()
     return {"match_id": match_id, "status": "running"}

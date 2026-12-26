@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0d5734">
+    <meta name="krikbuzz-api-origin" content="__KRIKBUZZ_API_ORIGIN__">
+    <title>Krikbuzz Live - Offline</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f4f7f4;
+        color: #14231d;
+        font: 16px/1.6 Arial, Helvetica, sans-serif;
+      }
+      main {
+        width: min(520px, calc(100% - 40px));
+        padding: 28px;
+        border: 1px solid #e1e8e3;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 14px 40px rgb(26 54 39 / 7%);
+      }
+      h1 { margin-top: 0; color: #0d5734; }
+      #cached-scorecard { margin-top: 24px; }
+      #cached-scorecard[hidden] { display: none; }
+      .score {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        padding: 16px;
+        border-radius: 12px;
+        background: #f4f7f4;
+      }
+      .score strong { color: #0d5734; font-size: 1.25rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>You are offline</h1>
+      <p>Reconnect to load live scores, chat, predictions, and match tools.</p>
+      <section id="cached-scorecard" aria-labelledby="scorecard-heading" hidden>
+        <h2 id="scorecard-heading">Cached demo scorecard</h2>
+        <p id="scorecard-status" role="status" aria-live="polite">Checking for saved match data...</p>
+        <div class="score">
+          <span id="teams"></span>
+          <strong id="score"></strong>
+          <span id="overs"></span>
+          <span id="run-rate"></span>
+        </div>
+        <p>Read-only while offline. Live updates, chat, and predictions require a connection.</p>
+      </section>
+      <p id="scorecard-unavailable" hidden>No previously cached demo scorecard is available.</p>
+    </main>
+    <script>
+      const apiOrigin = document.querySelector('meta[name="krikbuzz-api-origin"]').content;
+      const scorecard = document.querySelector("#cached-scorecard");
+      const status = document.querySelector("#scorecard-status");
+      const unavailable = document.querySelector("#scorecard-unavailable");
+
+      async function loadCachedScorecard() {
+        if (location.pathname !== "/match/demo" || apiOrigin.startsWith("__")) {
+          return;
+        }
+        scorecard.hidden = false;
+        try {
+          const [matchesResponse, ballsResponse] = await Promise.all([
+            fetch(`${apiOrigin}/api/matches`, {
+              credentials: "omit",
+              headers: { Accept: "application/json" },
+            }),
+            fetch(`${apiOrigin}/api/matches/demo/balls`, {
+              credentials: "omit",
+              headers: { Accept: "application/json" },
+            }),
+          ]);
+          if (!matchesResponse.ok || !ballsResponse.ok) {
+            throw new Error("Cached scorecard is unavailable.");
+          }
+          const [matches, balls] = await Promise.all([
+            matchesResponse.json(),
+            ballsResponse.json(),
+          ]);
+          const match = Array.isArray(matches)
+            ? matches.find((item) => item && item.id === "demo")
+            : null;
+          if (
+            !match ||
+            typeof match.home_team !== "string" ||
+            typeof match.away_team !== "string" ||
+            !match.score ||
+            typeof match.score.runs !== "number" ||
+            typeof match.score.wickets !== "number" ||
+            typeof match.score.overs !== "string" ||
+            typeof match.score.run_rate !== "number" ||
+            !Array.isArray(balls)
+          ) {
+            throw new Error("Cached scorecard is unavailable.");
+          }
+          document.querySelector("#teams").textContent =
+            `${match.home_team} vs ${match.away_team}`;
+          document.querySelector("#score").textContent =
+            `${match.score.runs}/${match.score.wickets}`;
+          document.querySelector("#overs").textContent =
+            `${match.score.overs} overs`;
+          document.querySelector("#run-rate").textContent =
+            `Run rate ${match.score.run_rate.toFixed(2)}`;
+          const cachedAt = [
+            matchesResponse.headers.get("X-Krikbuzz-Cached-At"),
+            ballsResponse.headers.get("X-Krikbuzz-Cached-At"),
+          ].filter(Boolean).sort()[0];
+          const timestamp = cachedAt ? new Date(cachedAt) : null;
+          status.textContent = timestamp && !Number.isNaN(timestamp.getTime())
+            ? `Saved ${timestamp.toLocaleString()}. This score may be stale.`
+            : "This cached score may be stale.";
+        } catch {
+          scorecard.hidden = true;
+          unavailable.hidden = false;
+        }
+      }
+
+      void loadCachedScorecard();
+      window.addEventListener("online", () => location.reload());
+    </script>
+  </body>
+</html>

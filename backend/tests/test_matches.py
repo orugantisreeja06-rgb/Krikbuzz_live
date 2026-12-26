@@ -122,6 +122,37 @@ def test_ball_history_is_ordered_and_respects_since(
     assert missing.status_code == 404
 
 
+def test_demo_simulator_starts_next_innings_after_ten_wickets(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    client.get("/api/matches")
+    with session_factory() as db:
+        db.add_all(
+            [
+                Ball(
+                    match_id="demo",
+                    sequence=sequence,
+                    innings=1,
+                    over_number=(sequence - 1) // 6 + 1,
+                    ball_number=(sequence - 1) % 6 + 1,
+                    batter="Batter",
+                    bowler="Bowler",
+                    wickets=1,
+                )
+                for sequence in range(1, 11)
+            ]
+        )
+        db.commit()
+
+    next_ball = append_demo_delivery(session_factory, Random(1))
+
+    assert next_ball.sequence == 11
+    assert next_ball.innings == 2
+    assert next_ball.over_number == 1
+    assert next_ball.ball_number == 1
+
+
 def test_ball_query_rejects_negative_sequence(client: TestClient) -> None:
     assert client.get("/api/matches/demo/balls?since=-1").status_code == 422
 
@@ -141,6 +172,25 @@ async def test_demo_simulator_keeps_generating_deliveries_within_three_seconds(
     with session_factory() as db:
         count = db.scalar(select(func.count()).select_from(Ball))
     assert cast(int, count) >= 2
+
+
+@pytest.mark.asyncio
+async def test_demo_simulator_pauses_when_leadership_check_fails(
+    session_factory: sessionmaker[Session],
+) -> None:
+    async def deny_delivery() -> bool:
+        return False
+
+    simulator = BallSimulator(
+        session_factory,
+        rng=Random(7),
+        before_delivery=deny_delivery,
+    )
+    await simulator.start()
+
+    with session_factory() as db:
+        count = db.scalar(select(func.count()).select_from(Ball))
+    assert count == 0
 
 
 def test_simulator_refuses_interval_above_three_seconds(

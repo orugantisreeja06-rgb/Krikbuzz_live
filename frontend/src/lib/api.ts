@@ -3,6 +3,12 @@ import { authorizationHeader } from "@/lib/auth";
 const apiUrl = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
+export const apiOrigin = new URL(apiUrl).origin;
+
+export type PublicApiResult<T> = {
+  data: T;
+  staleAt: string | null;
+};
 
 export class ApiError extends Error {
   readonly status: number;
@@ -14,7 +20,11 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest<T>(
+  path: string,
+  init: RequestInit | undefined,
+  includeAuthorization: boolean,
+): Promise<{ data: T; response: Response }> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
@@ -22,9 +32,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  for (const [name, value] of Object.entries(authorizationHeader())) {
-    if (!headers.has(name)) {
-      headers.set(name, value);
+  if (includeAuthorization) {
+    for (const [name, value] of Object.entries(authorizationHeader())) {
+      if (!headers.has(name)) {
+        headers.set(name, value);
+      }
     }
   }
 
@@ -73,10 +85,31 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   }
 
   if (response.status === 204) {
-    return undefined as T;
+    return { data: undefined as T, response };
   }
 
-  return (await response.json()) as T;
+  return { data: (await response.json()) as T, response };
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const result = await apiRequest<T>(path, init, true);
+  return result.data;
+}
+
+export async function apiFetchPublic<T>(path: string): Promise<PublicApiResult<T>> {
+  const result = await apiRequest<T>(
+    path,
+    { credentials: "omit" },
+    false,
+  );
+  const isOfflineCache =
+    result.response.headers.get("X-Krikbuzz-Offline") === "true";
+  return {
+    data: result.data,
+    staleAt: isOfflineCache
+      ? result.response.headers.get("X-Krikbuzz-Cached-At") ?? "unknown"
+      : null,
+  };
 }
 
 export const apiPaths = {
@@ -94,6 +127,8 @@ export const apiPaths = {
     `/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
   chat: (matchId: string) => `/api/matches/${encodeURIComponent(matchId)}/chat`,
   ask: (matchId: string) => `/api/matches/${encodeURIComponent(matchId)}/ask`,
+  inningsSummaries: (matchId: string) =>
+    `/api/matches/${encodeURIComponent(matchId)}/innings-summaries`,
   simulate: (matchId: string) =>
     `/api/matches/${encodeURIComponent(matchId)}/simulate`,
   websocket: (matchId: string, since?: number) => {

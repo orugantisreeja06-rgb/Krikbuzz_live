@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getToken } from "@/lib/auth";
 import { ApiError, apiFetch, apiPaths, jsonRequest } from "@/lib/api";
 import { useAuthUser } from "@/hooks/useAuthUser";
 import type { ChatMessage } from "@/lib/types";
@@ -16,7 +17,10 @@ export function FanChat({
   const user = useAuthUser();
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    token: string | null;
+  } | null>(null);
   const listEnd = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -29,6 +33,7 @@ export function FanChat({
     if (!trimmed || !user) {
       return;
     }
+    const requestToken = getToken();
     setSending(true);
     setError(null);
     try {
@@ -38,11 +43,16 @@ export function FanChat({
       );
       setMessage("");
     } catch (sendError) {
-      setError(
-        sendError instanceof ApiError
-          ? sendError.message
-          : "Your message could not be sent.",
-      );
+      if (getToken() !== requestToken) {
+        return;
+      }
+      setError({
+        message:
+          sendError instanceof ApiError
+            ? sendError.message
+            : "Your message could not be sent.",
+        token: requestToken,
+      });
     } finally {
       setSending(false);
     }
@@ -110,7 +120,9 @@ export function FanChat({
         </p>
       )}
       <p className="fine-print">Be kind. Messages are moderated and rate limited.</p>
-      {error && <p className="error-text" role="alert">{error}</p>}
+      {error?.token === getToken() && (
+        <p className="error-text" role="alert">{error.message}</p>
+      )}
     </section>
   );
 }

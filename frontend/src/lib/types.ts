@@ -86,3 +86,10 @@ export type AskResponse = {
   answer: string;
   available: boolean;
 };
+
+export type InningsSummary = {
+  match_id: string;
+  innings: number;
+  status: "generating" | "available" | "unavailable" | "error";
+  highlights: string[] | null;
+};

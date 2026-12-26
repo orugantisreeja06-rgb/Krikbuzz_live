@@ -11,13 +11,14 @@ The demo simulator starts automatically with the API.
 1. Open `http://localhost:3000`. The live match card loads from `GET /api/matches`.
 2. Open `/match/demo`. The page loads the persistent score and ball history,
    then subscribes to `/ws?matchId=demo&since=<seq>`.
-3. Watch balls arrive about every 2.5 seconds. Commentary may follow later; it
-   cannot delay the ball event.
+3. Watch balls arrive about every 2.5 seconds. Deterministic delivery commentary
+   is generated from stored ball facts. Optional Groq commentary is disabled
+   unless `GROQ_COMMENTARY_ENABLED=true` and never delays a ball event.
 4. Create a fan account through `/signup`, or log in through `/login`.
 5. Before an over starts, submit a `0-5`, `6-10`, or `11+` prediction. The
    backend locks it when the first ball of that over is stored and scores it
    after the over completes.
-6. Post to Fan chat. Moderation requires a configured Gemini key. Abusive
+6. Post to Fan chat. Moderation requires a configured Groq key. Abusive
    content returns `422`; if moderation is unavailable, the API fails closed
    with `503`.
 7. Ask about a supported fact such as the score, run rate, fours, or latest

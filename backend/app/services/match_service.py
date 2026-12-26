@@ -15,7 +15,11 @@ from app.services.prediction_service import (
     score_completed_over,
 )
 from app.services.score_service import Score, score_from_totals
-from app.simulator.match_state import MatchState, make_demo_delivery
+from app.simulator.match_state import (
+    MatchState,
+    innings_is_complete,
+    make_demo_delivery,
+)
 
 DEMO_MATCH_ID = "demo"
 
@@ -130,15 +134,18 @@ def append_demo_delivery(
             .limit(1)
         )
         sequence = latest.sequence + 1 if latest is not None else 1
-        current_innings_balls = db.scalars(
+        current_innings_balls = list(db.scalars(
             select(Ball)
             .where(
                 Ball.match_id == DEMO_MATCH_ID,
                 Ball.innings == (latest.innings if latest is not None else 1),
             )
             .order_by(Ball.sequence)
-        )
-        state = MatchState.from_balls(current_innings_balls)
+        ))
+        if innings_is_complete(current_innings_balls):
+            state = MatchState(innings=current_innings_balls[-1].innings + 1)
+        else:
+            state = MatchState.from_balls(current_innings_balls)
         ball = make_demo_delivery(sequence, state, rng)
         if state.ball_number == 1:
             lock_predictions_for_over(

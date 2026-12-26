@@ -14,7 +14,7 @@ Status after implementation and local verification:
 | 8 | Locking and 10/3/0 leaderboard scoring | Complete; persisted score tests. |
 | 9 | Match chat and five messages per ten seconds per user | Complete; rolling limit and persistence tested. |
 | 10 | AI moderation blocks abusive messages with HTTP 422 | Complete with mocked provider tests; provider failure returns 503 without storing. |
-| 11 | Asynchronous delivery commentary without feed blocking | Complete; Gemini output validation, fallback, and background persistence tested. |
+| 11 | Asynchronous delivery commentary without feed blocking | Complete; Groq output validation, factual fallback, and background persistence tested. |
 | 12 | Database-grounded Ask the Match with explicit unavailable responses | Complete; supported/unsupported stored-data cases tested. |
 | 13 | Responsive, accessible frontend with all requested panels and states | Complete; frontend tests, lint, type check, and production build pass. |
 | 14 | Admin-only simulation API and UI | Complete; backend role checks tested and frontend wired. |
@@ -28,9 +28,9 @@ status codes, auth, and event formats.
 
 ## External-service and scaling caveats
 
-- No Gemini key is committed or available in the local test environment.
-  Moderation and Gemini-generated commentary are verified with mocks; the real
-  provider integration still requires deployment credentials.
+- No Groq key is committed or available in the local test environment.
+  Moderation and Groq-generated commentary are verified with mocks; live
+  provider calls still require deployment credentials.
 - PostgreSQL is the production database. The local automated suite uses SQLite;
   apply the migration against a provisioned PostgreSQL instance before release.
 - Redis pub/sub, multi-replica simulator coordination, PWA/offline scorecards,

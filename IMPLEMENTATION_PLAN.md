@@ -14,7 +14,7 @@ were run after implementation.
    deduplication, gap recovery, and 50-client performance test.
 5. **Predictions and leaderboard — complete.** Required buckets, unique fan
    picks, locking at over start, persisted 10/3/0 scoring.
-6. **Fan chat — complete.** Persistence, five-per-ten-second limit, Gemini
+6. **Fan chat — complete.** Persistence, five-per-ten-second limit, Groq
    moderation, HTTP 422 blocked content, and fail-closed provider errors.
 7. **AI features — complete.** Non-blocking ball commentary, factual fallback,
    output checks, and supported database-grounded Ask questions.
@@ -28,5 +28,5 @@ were run after implementation.
     tests/lint/type-check/build, API docs, database docs, and deployment steps.
 
 Run the verification commands in `README.md`. PostgreSQL migration execution
-and live Gemini calls require target-environment credentials and are not
+and live Groq calls require target-environment credentials and are not
 claiming to have been exercised locally.

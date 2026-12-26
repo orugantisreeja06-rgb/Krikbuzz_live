@@ -1,13 +1,22 @@
 """Generate delivery-only commentary with a factual local fallback."""
 
+import asyncio
 import json
 import logging
 import re
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
+from weakref import WeakKeyDictionary
 
-import httpx
-from google import genai
-from google.genai import types
+from groq import APIError, AsyncGroq
 
+from app.ai.groq_requests import (
+    GroqQuotaExceededError,
+    GroqRequestPriority,
+    GroqRequestQueueFullError,
+    execute_groq_request,
+)
 from app.ai.prompts import COMMENTARY_PROMPT
 from app.config import settings
 from app.models.ball import Ball
@@ -15,6 +24,51 @@ from app.schemas.ball import BallResponse
 
 logger = logging.getLogger(__name__)
 _missing_key_logged = False
+COMMENTARY_CACHE_SIZE = 128
+
+
+class _CommentaryState:
+    def __init__(self) -> None:
+        self._cache: OrderedDict[str, str] = OrderedDict()
+        self._last_request_at: float | None = None
+
+    def get(self, key: str) -> str | None:
+        result = self._cache.get(key)
+        if result is not None:
+            self._cache.move_to_end(key)
+        return result
+
+    def reserve_request(self, interval_seconds: float) -> bool:
+        now = monotonic()
+        if (
+            self._last_request_at is not None
+            and now - self._last_request_at < interval_seconds
+        ):
+            return False
+        self._last_request_at = now
+        return True
+
+    def store(self, key: str, commentary: str) -> None:
+        self._cache[key] = commentary
+        self._cache.move_to_end(key)
+        if len(self._cache) > COMMENTARY_CACHE_SIZE:
+            self._cache.popitem(last=False)
+
+
+_commentary_states: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, _CommentaryState
+] = WeakKeyDictionary()
+_commentary_states_lock = Lock()
+
+
+def _get_commentary_state() -> _CommentaryState:
+    loop = asyncio.get_running_loop()
+    with _commentary_states_lock:
+        state = _commentary_states.get(loop)
+        if state is None:
+            state = _CommentaryState()
+            _commentary_states[loop] = state
+        return state
 
 
 def fallback_commentary(ball: Ball | BallResponse) -> str:
@@ -88,39 +142,67 @@ def _validated_line(text: str, ball: Ball | BallResponse) -> str | None:
 
 async def generate_commentary(ball: Ball | BallResponse) -> str:
     global _missing_key_logged
-    if not settings.gemini_api_key:
+    if not settings.groq_commentary_enabled:
+        return fallback_commentary(ball)
+
+    if not settings.groq_api_key.strip():
         if not _missing_key_logged:
             logger.warning(
-                "GEMINI_API_KEY is missing; using factual delivery commentary fallback."
+                "GROQ_API_KEY is missing; using factual delivery commentary fallback."
             )
             _missing_key_logged = True
         return fallback_commentary(ball)
 
-    client = genai.Client(api_key=settings.gemini_api_key)
+    state = _get_commentary_state()
+    cache_key = json.dumps(_delivery_facts(ball), sort_keys=True, ensure_ascii=False)
+    cached = state.get(cache_key)
+    if cached is not None:
+        return cached
+    if not state.reserve_request(settings.groq_commentary_interval_seconds):
+        return fallback_commentary(ball)
+
     try:
-        response = await client.aio.models.generate_content(
-            model=settings.gemini_model,
-            contents=(
-                COMMENTARY_PROMPT
-                + "\nDelivery facts: "
-                + json.dumps(_delivery_facts(ball), ensure_ascii=False)
-            ),
-            config=types.GenerateContentConfig(temperature=0.2),
-        )
-    except (genai.errors.APIError, httpx.HTTPError) as exc:
+        async with AsyncGroq(
+            api_key=settings.groq_api_key.strip(),
+            timeout=10.0,
+            max_retries=0,
+        ) as client:
+            response = await execute_groq_request(
+                lambda: client.chat.completions.create(
+                    model=settings.groq_model,
+                    messages=[
+                        {"role": "system", "content": COMMENTARY_PROMPT},
+                        {
+                            "role": "user",
+                            "content": (
+                                "Delivery facts: "
+                                + json.dumps(_delivery_facts(ball), ensure_ascii=False)
+                            ),
+                        },
+                    ],
+                    temperature=0.2,
+                ),
+                priority=GroqRequestPriority.COMMENTARY,
+            )
+    except (
+        APIError,
+        TimeoutError,
+        GroqQuotaExceededError,
+        GroqRequestQueueFullError,
+    ) as exc:
         logger.warning(
-            "Gemini commentary unavailable (%s); using factual fallback.",
+            "Groq commentary unavailable (%s); using factual fallback.",
             type(exc).__name__,
         )
         return fallback_commentary(ball)
-    finally:
-        await client.aio.aclose()
 
-    if response.text is None:
-        logger.warning("Gemini returned no commentary; using factual fallback.")
+    text = response.choices[0].message.content if response.choices else None
+    if not isinstance(text, str):
+        logger.warning("Groq returned no commentary; using factual fallback.")
         return fallback_commentary(ball)
-    line = _validated_line(response.text, ball)
+    line = _validated_line(text, ball)
     if line is None:
-        logger.warning("Gemini commentary failed validation; using factual fallback.")
+        logger.warning("Groq commentary failed validation; using factual fallback.")
         return fallback_commentary(ball)
+    state.store(cache_key, line)
     return line

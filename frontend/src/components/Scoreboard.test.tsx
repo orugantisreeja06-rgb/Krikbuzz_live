@@ -23,7 +23,7 @@ describe("Scoreboard", () => {
     render(<Scoreboard match={match} />);
 
     expect(screen.getByRole("heading", { name: "Current score" })).toBeTruthy();
-    expect(screen.getByLabelText("124 runs")).toBeTruthy();
+    expect(screen.getByLabelText("124 runs for 3 wickets")).toBeTruthy();
     expect(screen.getByText("/3")).toBeTruthy();
     expect(screen.getByText(/13\.0\s+overs/)).toBeTruthy();
     expect(screen.getByText("9.54")).toBeTruthy();

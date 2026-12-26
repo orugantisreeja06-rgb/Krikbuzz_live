@@ -26,12 +26,38 @@ def _is_over_specific_question(question: str) -> bool:
     )
 
 
+def _asks_which_teams(question: str) -> bool:
+    return re.search(
+        r"\b(?:which|what)\s+teams?\s+(?:(?:are|is)\s+)?"
+        r"(?:playing|competing|involved)\b"
+        r"|\b(?:which|what)\s+teams?\s+(?:are\s+)?in\s+(?:this|the)\s+match\b"
+        r"|\bwho\s+(?:is|are)\s+playing\b",
+        question,
+    ) is not None
+
+
+def _team_answer(match: Match, question: str) -> str | None:
+    if not _asks_which_teams(question):
+        return None
+
+    home_team = match.home_team.strip()
+    away_team = match.away_team.strip()
+    if not home_team or not away_team:
+        return None
+    return f"The teams playing are {home_team} and {away_team}."
+
+
 def _score_answer(db: Session, match_id: str, question: str) -> str | None:
     score = get_match_score(db, match_id)
     if score is None:
         return None
     if question.startswith(("who ", "which ", "when ", "where ")):
         return None
+    if "run rate" in question and re.search(r"\bovers?\b", question):
+        return (
+            f"Innings {score.innings}: {score.overs} overs; "
+            f"run rate {score.run_rate:.2f}."
+        )
     if "run rate" in question:
         return f"Current run rate: {score.run_rate:.2f}."
     if "legal ball" in question:
@@ -106,11 +132,17 @@ def answer_match_question(
 ) -> AskResponse | None:
     if match_id == DEMO_MATCH_ID:
         ensure_demo_match(db)
-    if db.get(Match, match_id) is None:
+    match = db.get(Match, match_id)
+    if match is None:
         return None
 
     normalized = re.sub(r"\s+", " ", question.casefold()).strip()
     if _is_over_specific_question(normalized):
+        return AskResponse(answer=UNAVAILABLE_ANSWER, available=False)
+    team_answer = _team_answer(match, normalized)
+    if team_answer is not None:
+        return AskResponse(answer=team_answer, available=True)
+    if _asks_which_teams(normalized):
         return AskResponse(answer=UNAVAILABLE_ANSWER, available=False)
     if any(
         phrase in normalized
@@ -125,6 +157,21 @@ def answer_match_question(
     innings = get_match_score(db, match_id)
     if innings is None:
         return None
+    if re.search(
+        r"\b(?:which|what)\s+innings?\b.*"
+        r"\b(?:in progress|underway|currently|being played)\b"
+        r"|\binnings?\s+(?:currently\s+)?in progress\b",
+        normalized,
+    ):
+        current_innings = db.scalar(
+            select(func.max(Ball.innings)).where(Ball.match_id == match_id)
+        )
+        if current_innings is None:
+            return AskResponse(answer=UNAVAILABLE_ANSWER, available=False)
+        return AskResponse(
+            answer=f"Innings {current_innings} is currently in progress.",
+            available=True,
+        )
     if re.search(r"\b(?:fours?|boundaries|boundary)\b", normalized):
         boundary_type = (
             "four"

@@ -8,7 +8,10 @@ export function Scoreboard({ match }: { match: Match }) {
           <h2 className="eyebrow" id="score-heading">
             Current score
           </h2>
-          <p className="score-total" aria-label={`${match.score.runs} runs`}>
+          <p
+            className="score-total"
+            aria-label={`${match.score.runs} runs for ${match.score.wickets} wickets`}
+          >
             {match.score.runs}
             <span>/{match.score.wickets}</span>
           </p>

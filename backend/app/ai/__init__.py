@@ -1,1 +1,1 @@
-"""Gemini-backed commentary, moderation, and match questions."""
+"""Groq-backed commentary and moderation with database-grounded match answers."""

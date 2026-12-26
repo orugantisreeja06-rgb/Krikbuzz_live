@@ -40,3 +40,16 @@ def test_health_response_matches_contract(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_pwa_cache_metadata_headers_are_exposed_to_frontend(
+    client: TestClient,
+) -> None:
+    response = client.get(
+        "/api/health",
+        headers={"Origin": "http://localhost:3000"},
+    )
+
+    exposed_headers = response.headers["access-control-expose-headers"].lower()
+    assert "x-krikbuzz-offline" in exposed_headers
+    assert "x-krikbuzz-cached-at" in exposed_headers

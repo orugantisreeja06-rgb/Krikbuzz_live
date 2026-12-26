@@ -17,6 +17,7 @@ Apply the initial migration from `backend/`:
 | `balls` | Persistent delivery rows with match-scoped sequence, innings/over/delivery data, runs, wickets, legality, and optional commentary. |
 | `predictions` | One fan pick per innings/over, selected bucket, lock state, and awarded score. |
 | `chat_messages` | Accepted fan messages and timestamps used for rate limiting. |
+| `innings_summaries` | One persisted summary status and, when available, exactly three grounded highlights per match innings. |
 
 ## Integrity and scoring rules
 
@@ -30,9 +31,18 @@ Apply the initial migration from `backend/`:
 The problem statement does not define the complete delivery/event field schema.
 The model stores batter runs and extras separately and derives a delivery's
 total as their sum; the scoreboard is derived from those stored rows. The demo
-simulation stays in its first innings and advances overs from the count of legal
-deliveries; the stream does not end so the required demo remains live
-continuously.
+simulator starts with the backend, persists its first delivery immediately,
+then targets one delivery every 2.5 seconds (and never more than 3 seconds
+apart). It advances overs from the count of legal deliveries. An innings ends
+when its persisted deliveries record ten wickets, after which the simulator
+continues in the next innings; the demo stream remains live continuously.
+
+`innings_summaries` is created by Alembic revision `0002_innings_summaries`.
+Completed innings are detected from persisted wickets. A unique
+`(match_id, innings)` constraint prevents duplicate summary rows; when Redis is
+configured, a per-innings Redis lease coordinates summary generation across
+backend instances. The summary facts and selected highlights are persisted,
+and in-progress summaries are eligible for recovery after a restart.
 
 ## Local database
 
@@ -50,3 +60,32 @@ postgresql+psycopg://krikbuzz:krikbuzz@localhost:5432/krikbuzz
 ```
 
 Use a different password outside this local example.
+
+## Safely reset the demo match
+
+The interactive reset removes `balls`, `predictions`, `chat_messages`, and
+`innings_summaries` for match `demo`. It preserves every user and existing match row/team name,
+marks the demo match live, and seeds the standard demo row if it is missing.
+Because scores are derived from balls, the score becomes empty and the next
+delivery starts at sequence 1.
+
+Stop every backend process/replica before resetting. This stops the simulator
+and disconnects WebSocket clients so they cannot race the reset or keep a stale
+sequence cursor. From `backend/`, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.reset_demo_match
+```
+
+Type `RESET demo` at the prompt to commit the reset; any other input cancels it.
+Then restart the backend normally.
+
+For the Docker deployment, scale all API replicas to zero first, then run this
+one-off container from `backend/` using the same production environment and
+image:
+
+```powershell
+docker run --rm --env-file .env.production krikbuzz-live-api:release python -m app.reset_demo_match
+```
+
+Type `RESET demo` when prompted, then scale the API back up to one replica.

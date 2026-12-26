@@ -109,13 +109,57 @@ Return persisted prediction scores for the match, sorted by points descending an
 
 An existing match with no predictions returns an empty list.
 
+### `GET /api/matches/:id/innings-summaries`
+
+Requires a bearer token. Returns persisted summaries in innings order. An
+innings is considered complete when its stored deliveries record ten wickets;
+the match model does not define an over limit, so no format-specific limit is
+assumed. Summary generation is scheduled in the background after a wicket
+delivery and does not delay ball broadcasting.
+
+```json
+[
+  {
+    "match_id": "demo",
+    "innings": 1,
+    "status": "available",
+    "highlights": [
+      "Innings 1 finished with 120 runs for 10 wickets after 19.4 overs; run rate 6.21.",
+      "Recorded 12 fours and 3 sixes.",
+      "1 wicket was recorded on delivery 18.2 (sequence 110); the delivery added 0 total runs."
+    ]
+  }
+]
+```
+
+`status` is `generating`, `available`, `unavailable`, or `error`.
+`highlights` is null unless available, and an available summary contains
+exactly three highlights. Groq selects from server-computed facts; the server
+renders the selected facts verbatim. Summary requests use the configured
+`GROQ_MODEL` and the shared Groq limiter, below chat moderation priority and
+within the quota excluded from chat's reservation. A failed or unsupported
+summary is persisted for that match innings and is not retried automatically.
+An interrupted `generating` record is resumed at application startup.
+An empty list means no completed innings has a summary record yet.
+
 ### `POST /api/matches/:id/chat`
 
-Authenticated fans post `{"message":"..."}`. A successful response (`201`) contains the saved message with its `id`, `match_id`, `user_id`, display `name`, `message`, and `created_at`; the same object is broadcast to match WebSocket clients as `{"type":"chat","data":{...}}`. The database enforces five accepted messages per user in a rolling ten-second window (`429` on excess). AI moderation blocks abusive messages with HTTP `422`; if Gemini is not configured or unavailable, the post fails closed with `503` and is not stored.
+Authenticated fans post `{"message":"..."}`. A successful response (`201`) contains the saved message with its `id`, `match_id`, `user_id`, display `name`, `message`, and `created_at`; the same object is broadcast to match WebSocket clients as `{"type":"chat","data":{...}}`. The database enforces five accepted messages per user in a rolling ten-second window (`429` on excess). Groq moderation is mandatory and uses the configured `GROQ_MODEL` with a ten-second request timeout and JSON response mode. The limiter defaults to 10 requests per minute and 100 per day, reserving 8 per minute and 80 per day for chat; queued moderation requests take priority over optional summaries and commentary. When `REDIS_URL` is configured, quota admission is shared across backend instances; otherwise the limiter is process-local and deployment must use one instance. A provider `429` is retried at most once, honoring a bounded `Retry-After` delay. Abusive messages are blocked with HTTP `422`; provider or local-quota unavailability fails closed with `503` and the message is not stored or broadcast. Provider status and error type are logged without logging the API key, message, or provider response body.
+
+Chat is committed to PostgreSQL before Redis publication. With Redis enabled,
+each instance fans out received events to its local WebSocket clients and
+deduplicates message IDs. Redis Pub/Sub is not a durable queue: accepted
+messages remain stored if Redis is unavailable, but connected clients on other
+instances may miss an event published during an outage.
+
+Commentary is deterministic and delivery-fact-based by default. Setting
+`GROQ_COMMENTARY_ENABLED=true` opts in to model commentary, subject to
+`GROQ_COMMENTARY_INTERVAL_SECONDS` and the quota reserved for chat. The
+scoreboard and ball WebSocket event are sent without waiting for commentary.
 
 ### `POST /api/matches/:id/ask`
 
-Request: `{"question":"What is the current score?"}`. Supported score, run-rate, legal-ball/over, boundary-count, and latest-delivery questions are answered from stored match rows. Unsupported or unavailable facts return `{"answer":"That information is unavailable in the stored match data.","available":false}` rather than generated statistics. Unknown matches return `404`.
+Request: `{"question":"What is the current score?"}`. Supported questions about the stored home/away teams, current innings, score and wickets, overs and run rate, boundary counts, and latest delivery are answered from database records. The current innings is reported only when a delivery identifies it; missing team names or ball data are not guessed. Unsupported or unavailable facts return `{"answer":"That information is unavailable in the stored match data.","available":false}`. Unknown matches return `404`.
 
 ### `POST /api/matches/:id/simulate`
 
@@ -156,6 +200,18 @@ Each frame is a JSON object:
 Moderated fan messages use the same socket with `{"type":"chat","data":{...}}`; completed commentary uses `{"type":"commentary","data":{"sequence":12,"commentary":"..."}}`. Ball, chat, and commentary events are scoped to the subscribed match.
 
 The WebSocket handler subscribes before loading replay rows. It de-duplicates replay/live overlap and fills a detected sequence gap from persistent ball rows before forwarding later events. Unknown matches are closed with policy-violation code `1008`.
+
+## Offline PWA data
+
+The frontend service worker caches the app shell and static assets, plus
+anonymous successful `GET /api/matches` and `GET /api/matches/demo/balls`
+responses made while viewing the demo match. It never caches requests with an
+`Authorization` header or other API routes. Offline scorecard responses are
+marked with `X-Krikbuzz-Offline: true` and include
+`X-Krikbuzz-Cached-At`; CORS exposes these metadata headers to the frontend.
+The cached scorecard is read-only and may be stale. Chat, predictions, AI, and
+live WebSocket updates require a network connection. Match data refreshes when
+the browser reports that connectivity has returned.
 
 ## Authentication
 

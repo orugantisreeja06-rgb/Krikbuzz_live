@@ -1,6 +1,6 @@
 """Moderated fan chat posting."""
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from app.ai.moderation import ModerationUnavailableError, moderate_message
 from app.core.dependencies import CurrentUser, DbSession
@@ -27,6 +27,7 @@ async def post_chat_message(
     request: ChatRequest,
     db: DbSession,
     current_user: CurrentUser,
+    http_request: Request,
 ) -> ChatMessageResponse:
     if current_user.role != "fan":
         raise HTTPException(
@@ -69,5 +70,9 @@ async def post_chat_message(
             detail="You may post at most five messages per ten seconds.",
         ) from None
 
-    await manager.broadcast_chat(match_id, saved)
+    chat_bus = getattr(http_request.app.state, "redis_chat_bus", None)
+    if chat_bus is None:
+        await manager.broadcast_chat(match_id, saved)
+    else:
+        await chat_bus.publish_chat(saved)
     return saved

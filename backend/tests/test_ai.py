@@ -6,7 +6,9 @@ from random import Random
 from time import monotonic
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from groq import APIConnectionError
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -16,6 +18,7 @@ import app.services.commentary_service as commentary_service_module
 from app.ai.commentary import fallback_commentary, generate_commentary
 from app.config import settings
 from app.models.ball import Ball
+from app.models.match import Match
 from app.schemas.ball import BallResponse
 from app.services.commentary_service import CommentaryService
 from app.services.match_service import append_demo_delivery
@@ -65,6 +68,46 @@ def _ball_response(sequence: int = 1, runs: int = 4) -> BallResponse:
     )
 
 
+def _install_groq_commentary(
+    monkeypatch: pytest.MonkeyPatch,
+    create_response,
+) -> None:
+    class FakeCompletions:
+        async def create(self, **request):
+            return await create_response(**request)
+
+    class FakeClient:
+        def __init__(self, *, api_key: str, timeout: float, max_retries: int) -> None:
+            assert api_key == "test-only-key"
+            assert timeout == 10.0
+            assert max_retries == 0
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc_info):
+            return False
+
+    monkeypatch.setattr(commentary_module, "AsyncGroq", FakeClient)
+    monkeypatch.setattr(settings, "groq_api_key", "  test-only-key  ")
+    monkeypatch.setattr(settings, "groq_commentary_enabled", True)
+
+
+@pytest.mark.asyncio
+async def test_commentary_is_deterministic_without_optional_groq_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "groq_commentary_enabled", False)
+
+    def unexpected_client(**_kwargs):
+        raise AssertionError("disabled commentary must not construct a Groq client")
+
+    monkeypatch.setattr(commentary_module, "AsyncGroq", unexpected_client)
+
+    assert await generate_commentary(_ball_response()) == "Batter scores four."
+
+
 def test_commentary_fallback_uses_only_delivery_facts() -> None:
     assert fallback_commentary(_ball(1, runs=4)) == "Batter scores four."
     assert fallback_commentary(_ball(4, runs=1)) == (
@@ -79,38 +122,94 @@ def test_commentary_fallback_uses_only_delivery_facts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_commentary_uses_factual_fallback_when_gemini_is_unconfigured(
+async def test_commentary_uses_factual_fallback_when_groq_is_unconfigured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "groq_commentary_enabled", True)
+    monkeypatch.setattr(settings, "groq_api_key", "")
     monkeypatch.setattr(commentary_module, "_missing_key_logged", True)
     assert await generate_commentary(_ball_response()) == "Batter scores four."
 
 
 @pytest.mark.asyncio
-async def test_gemini_commentary_receives_only_ball_data_and_validates_output(
+async def test_groq_commentary_uses_configured_model_and_only_ball_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FakeModels:
-        async def generate_content(self, **request):
-            assert "score" not in request["contents"].lower()
-            assert '"runs_off_bat": 4' in request["contents"]
-            return SimpleNamespace(text="Batter scores four.")
+    monkeypatch.setattr(settings, "groq_model", "test-commentary-model")
 
-    class FakeAio:
-        def __init__(self) -> None:
-            self.models = FakeModels()
+    async def create_response(**request):
+        assert request["model"] == "test-commentary-model"
+        assert "score" not in request["messages"][1]["content"].lower()
+        assert '"runs_off_bat": 4' in request["messages"][1]["content"]
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Batter scores four.")
+                )
+            ]
+        )
 
-        async def aclose(self) -> None:
-            return None
+    _install_groq_commentary(monkeypatch, create_response)
+    assert await generate_commentary(_ball_response()) == "Batter scores four."
 
-    class FakeClient:
-        def __init__(self, *, api_key: str) -> None:
-            assert api_key == "test-only-key"
-            self.aio = FakeAio()
 
-    monkeypatch.setattr(settings, "gemini_api_key", "test-only-key")
-    monkeypatch.setattr(commentary_module.genai, "Client", FakeClient)
+@pytest.mark.asyncio
+async def test_optional_commentary_is_interval_limited_and_caches_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    async def create_response(**_request):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="Batter scores four.")
+                )
+            ]
+        )
+
+    _install_groq_commentary(monkeypatch, create_response)
+    monkeypatch.setattr(settings, "groq_commentary_interval_seconds", 60)
+
+    assert await generate_commentary(_ball_response()) == "Batter scores four."
+    assert await generate_commentary(_ball_response()) == "Batter scores four."
+    assert await generate_commentary(_ball_response(sequence=2, runs=1)) == (
+        "Batter adds 1 run off the bat."
+    )
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_groq_commentary_falls_back_on_provider_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = httpx.Request(
+        "POST", "https://api.groq.com/openai/v1/chat/completions"
+    )
+
+    async def create_response(**_request):
+        raise APIConnectionError(message="private provider detail", request=request)
+
+    _install_groq_commentary(monkeypatch, create_response)
+    assert await generate_commentary(_ball_response()) == "Batter scores four."
+
+
+@pytest.mark.asyncio
+async def test_groq_commentary_falls_back_when_output_is_not_delivery_factual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def create_response(**_request):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="The score is now 100.")
+                )
+            ]
+        )
+
+    _install_groq_commentary(monkeypatch, create_response)
     assert await generate_commentary(_ball_response()) == "Batter scores four."
 
 
@@ -170,6 +269,14 @@ def test_ask_match_answers_from_database_and_declines_unsupported_questions(
     score = client.post(
         "/api/matches/demo/ask", json={"question": "What is the current score?"}
     )
+    current_innings = client.post(
+        "/api/matches/demo/ask",
+        json={"question": "Which innings is in progress?"},
+    )
+    overs_and_rate = client.post(
+        "/api/matches/demo/ask",
+        json={"question": "What are the current overs and run rate?"},
+    )
     fours = client.post(
         "/api/matches/demo/ask", json={"question": "How many fours so far?"}
     )
@@ -186,12 +293,24 @@ def test_ask_match_answers_from_database_and_declines_unsupported_questions(
     winner = client.post(
         "/api/matches/demo/ask", json={"question": "Who will win this match?"}
     )
+    winning_team = client.post(
+        "/api/matches/demo/ask",
+        json={"question": "Which team will win this match?"},
+    )
     missing_match = client.post(
         "/api/matches/missing/ask", json={"question": "What is the score?"}
     )
 
     assert score.json() == {
         "answer": "Innings 1: 11 runs for 1 wicket in 0.3 overs; run rate 22.00.",
+        "available": True,
+    }
+    assert current_innings.json() == {
+        "answer": "Innings 1 is currently in progress.",
+        "available": True,
+    }
+    assert overs_and_rate.json() == {
+        "answer": "Innings 1: 0.3 overs; run rate 22.00.",
         "available": True,
     }
     assert fours.json() == {
@@ -204,12 +323,59 @@ def test_ask_match_answers_from_database_and_declines_unsupported_questions(
     }
     assert last_ball.json()["available"] is True
     assert "6 runs" in last_ball.json()["answer"]
-    for unsupported in (last_over.json(), winner.json()):
+    for unsupported in (last_over.json(), winner.json(), winning_team.json()):
         assert unsupported == {
             "answer": "That information is unavailable in the stored match data.",
             "available": False,
         }
     assert missing_match.status_code == 404
+
+
+def test_ask_match_uses_stored_team_names(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    client.get("/api/matches")
+    with session_factory() as db:
+        match = db.get(Match, "demo")
+        assert match is not None
+        match.home_team = "Northern Lights CC"
+        match.away_team = "Coastal United"
+        db.commit()
+
+    response = client.post(
+        "/api/matches/demo/ask",
+        json={"question": "Which teams are playing in this match?"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "The teams playing are Northern Lights CC and Coastal United.",
+        "available": True,
+    }
+
+
+def test_ask_match_does_not_invent_missing_team_names(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+) -> None:
+    client.get("/api/matches")
+    with session_factory() as db:
+        match = db.get(Match, "demo")
+        assert match is not None
+        match.home_team = ""
+        match.away_team = "Coastal United"
+        db.commit()
+
+    response = client.post(
+        "/api/matches/demo/ask",
+        json={"question": "Which teams are playing?"},
+    )
+
+    assert response.json() == {
+        "answer": "That information is unavailable in the stored match data.",
+        "available": False,
+    }
 
 
 def test_ask_match_does_not_invent_a_latest_ball_when_table_is_empty(
